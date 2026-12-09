@@ -1,0 +1,45 @@
+RewriteEngine On
+
+# ✅ Block Next internal txt files everywhere
+RedirectMatch 404 (^|/)(__next.*\.txt)$
+
+# ✅ Allow _next static assets (IMPORTANT)
+RewriteRule ^_next/ - [L]
+
+# ✅ Allow static files (images, js, css, fonts)
+RewriteCond %{REQUEST_URI} \.(js|css|png|jpg|jpeg|gif|svg|ico|webp|woff|woff2|ttf)$ [NC]
+RewriteRule ^ - [L]
+
+DirectoryIndex index.html
+
+# ✅ Allow real files/folders
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# ✅ Check if pre-rendered index.html exists for route
+RewriteCond %{DOCUMENT_ROOT}/$1/index.html -f
+RewriteRule ^(.*)/?$ /$1/index.html [L]
+
+# ✅ Inventory deep routes fallback
+RewriteRule ^inventory(/.*)?$ /inventory/index.html [L]
+
+# ✅ Checkout deep routes
+RewriteRule ^checkout(/.*)?$ /checkout/index.html [L]
+
+# ✅ Confirmation deep routes
+RewriteRule ^confirmation(/.*)?$ /confirmation/index.html [L]
+
+RewriteRule ^sale-agreement(/.*)?$ /sale-agreement/index.html [L]
+
+
+# ✅ SPA fallback
+RewriteRule . /index.html [L]
+
+<IfModule mod_headers.c>
+    <Files "version.json">
+        Header set Cache-Control "no-cache, no-store, must-revalidate"
+        Header set Pragma "no-cache"
+        Header set Expires 0
+    </Files>
+</IfModule>

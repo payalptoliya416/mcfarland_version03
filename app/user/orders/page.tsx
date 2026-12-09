@@ -1,0 +1,1312 @@
+"use client";
+
+import Image from "next/image";
+import { useEffect, useState } from "react";
+import {
+  DeliveryStatus,
+  DeliveryTimelineItem,
+  orderService,
+} from "@/api/user/bids";
+import Loader from "@/components/common/Loader";
+import { formatPrice } from "@/hooks/formate";
+import { IoCallOutline, IoClose } from "react-icons/io5";
+import { FaChevronLeft, FaChevronRight } from "react-icons/fa";
+import { FaFilePdf } from "react-icons/fa6";
+import { FiUploadCloud, FiExternalLink } from "react-icons/fi";
+import { FaRegImage } from "react-icons/fa";
+import { useSettings } from "@/contexts/SettingsContext";
+import DeliveryMap from "@/adminpanel/DeliveryMap";
+/* ================= TYPES ================= */
+
+type OrderData = {
+  id?: number;
+  order_id: string;
+  name: string;
+  first_image: string;
+  working_hours: string;
+  weight: string;
+  year: string;
+  price: string;
+  serial_no: string;
+  delivery_contact: string | null;
+  delivery_status_text: DeliveryStatus;
+  delivery_timeline: DeliveryTimelineItem[];
+  type_text: "Checkout" | "Bidding";
+  invoice_url?: string;
+  payment_slip_url?: string | null;
+  payment_slip?: string | null;
+  contract_url?: string;
+  is_contract_viewed?: boolean;
+  is_invoice_viewed?: boolean;
+};
+
+type StepItem = {
+  key: DeliveryStatus;
+  title: string;
+};
+
+type UIStepStatus = DeliveryStatus | "Payment Confirmed";
+
+/* ================= HELPERS ================= */
+
+const statusToStep: Record<string, number> = {
+  "Order Submitted": 0,
+  "Sales Agreement": 1,
+  "Awaiting Invoice": 2,
+  "Settle Payment": 3,
+  "Payment Confirmed": 4,
+  Processing: 5,
+  "Shipping Started": 6,
+  "In Transit": 7,
+  Delivered: 8,
+  Cancelled: 9,
+};
+
+type TrackingRow = {
+  id?: number;
+  date: string;
+  city: string;
+  lat?: number;
+  lng?: number;
+};
+
+const STEPS: StepItem[] = [
+  { key: "Order Submitted", title: "Order Submitted" },
+  { key: "Sales Agreement", title: "Sales Agreement" },
+  { key: "Awaiting Invoice", title: "Awaiting Invoice" },
+  { key: "Settle Payment", title: "Settle Payment" },
+  { key: "Payment Confirmed", title: "Payment Confirmed" },
+  { key: "Processing", title: "Processing" },
+  { key: "Shipping Started", title: "Shipping Started" },
+  { key: "In Transit", title: "In Transit" },
+  { key: "Delivered", title: "Delivered" },
+];
+
+const CANCELLED_STEP: StepItem = {
+  key: "Cancelled" as DeliveryStatus,
+  title: "Cancelled",
+};
+
+const formatDateTime = (date: string) =>
+  new Date(date).toLocaleString("en-US", {
+    month: "short",
+    day: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+
+/* ================= PAGE ================= */
+
+export default function MyBuyOrders() {
+  const { phoneNumber } = useSettings();
+  const [loading, setLoading] = useState(false);
+  const [orders, setOrders] = useState<OrderData[]>([]);
+  const [openConfirmationModal, setOpenConfirmationModal] = useState(false);
+  const [showReupload, setShowReupload] = useState(false);
+  const [paymentFile, setPaymentFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [selectedOrderNumber, setSelectedOrderNumber] = useState<string | null>(
+    null,
+  );
+
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState("id");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+  const [totalPages, setTotalPages] = useState(1);
+  const [showTrackingModal, setShowTrackingModal] = useState(false);
+
+  const [trackingTab, setTrackingTab] = useState<"history" | "map">("history");
+  const [rows, setRows] = useState<TrackingRow[]>([{ date: "", city: "" }]);
+
+  const today = new Date();
+
+  const trackingRowsWithState = rows.map((item) => {
+    const itemDate = new Date(item.date);
+
+    const todayDate = new Date(today);
+
+    let trackingState = "pending";
+
+    if (itemDate.toDateString() === todayDate.toDateString()) {
+      trackingState = "current";
+    } else if (itemDate < todayDate) {
+      trackingState = "completed";
+    }
+
+    return {
+      ...item,
+      trackingState,
+    };
+  });
+
+  const fetchOrders = async () => {
+    try {
+      setLoading(true);
+
+      const res = await orderService.getOrders({
+        page,
+        per_page: perPage,
+        search,
+        sort_by: sortBy,
+        sort_order: sortOrder,
+      });
+
+      if (res.success) {
+        if (!res.data || res.data.length === 0) {
+          setOrders([]);
+          setTotalPages(1);
+          return;
+        }
+
+        const mappedOrders = res.data.map((order: any) => {
+          return {
+            ...order,
+            payment_slip_url:
+              order.payment_slip_url || order.payment_slip || null,
+            trackingRows:
+              order.order_tracking?.map((t: any) => ({
+                date: t.tracking_date?.split(" ")[0] || "",
+                city: t.city || "",
+                lat: Number(t.lat),
+                lng: Number(t.lng),
+              })) || [],
+          };
+        });
+
+        setOrders(mappedOrders);
+        setTotalPages(res.pagination.last_page);
+
+        if (mappedOrders.length > 0) {
+          setRows(
+            mappedOrders[0].trackingRows.length > 0
+              ? mappedOrders[0].trackingRows
+              : [{ date: "", city: "" }],
+          );
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch orders", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOrders();
+  }, [page, perPage, search, sortBy, sortOrder]);
+
+  const openTrackingModal = async (order: any) => {
+    if (order.delivery_status_text === "Cancelled") return;
+    const trackingRows =
+      order.trackingRows?.length > 0 ? order.trackingRows : [];
+
+    setRows(trackingRows);
+
+    setTrackingTab("map");
+    setShowTrackingModal(true);
+  };
+
+  const fileToBase64 = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+
+      reader.onload = () => {
+        resolve(reader.result as string);
+      };
+
+      reader.onerror = () => {
+        reject(new Error("Failed to read file"));
+      };
+
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const uploadPaymentSlip = async () => {
+    if (!paymentFile || !selectedOrderId) {
+      setErrorMsg("Please upload payment Receipt");
+      return;
+    }
+
+    try {
+      setUploading(true);
+      setErrorMsg(null);
+      setSuccessMsg(null);
+
+      const base64 = await fileToBase64(paymentFile);
+
+      const res = await orderService.uploadPaymentSlip({
+        order_id: selectedOrderId,
+        payment_slip: base64,
+      });
+
+      if (res.success) {
+        setSuccessMsg(res.message || "Payment Receipt uploaded successfully");
+        setPaymentFile(null);
+        setShowReupload(false);
+        setOpenConfirmationModal(false);
+        fetchOrders();
+        setTimeout(() => {
+          setSuccessMsg(null);
+        }, 2000);
+      } else {
+        setErrorMsg(res.message || "Upload failed");
+      }
+    } catch (err) {
+      setErrorMsg("Something went wrong while uploading");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const isImage = (url?: string | null) => {
+    if (!url) return false;
+    const cleanUrl = url.split("?")[0].split("#")[0].toLowerCase();
+    return (
+      cleanUrl.endsWith(".jpg") ||
+      cleanUrl.endsWith(".jpeg") ||
+      cleanUrl.endsWith(".png") ||
+      cleanUrl.endsWith(".webp") ||
+      cleanUrl.endsWith(".gif") ||
+      cleanUrl.endsWith(".svg") ||
+      cleanUrl.startsWith("data:image/")
+    );
+  };
+
+  const getCurrentStepFromTimeline = (
+    timeline: DeliveryTimelineItem[],
+    steps: StepItem[],
+  ) => {
+    if (!timeline || timeline.length === 0) return 0;
+
+    const completedStatuses: DeliveryStatus[] = timeline.map((t) => t.status);
+
+    const lastCompletedIndex = steps.reduce((acc, step, index) => {
+      if (completedStatuses.includes(step.key)) {
+        return index;
+      }
+      return acc;
+    }, 0);
+
+    return lastCompletedIndex;
+  };
+
+  if (loading) {
+    return (
+      <div className="flex justify-center items-center min-h-[60vh]">
+        <Loader />
+      </div>
+    );
+  }
+  const selectedOrder = orders.find((o) => o.id === selectedOrderId);
+
+  const selectedStep = selectedOrder
+    ? getCurrentStepFromTimeline(selectedOrder.delivery_timeline, STEPS)
+    : 0;
+
+  const selectedConfirmationIndex = STEPS.findIndex(
+    (s) => s.key === "Settle Payment",
+  );
+
+  const isAfterSettle = selectedStep > selectedConfirmationIndex;
+
+  const formatDate = (dateStr: string) => {
+    const date = new Date(dateStr);
+
+    return date
+      .toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+      .replace(" ", " ")
+      .replace(",", ",");
+  };
+
+  return (
+    <>
+      <section className="py-9 sm:py-[60px]">
+        <div className="container-custom mx-auto">
+          <h1 className="text-secgray text-2xl sm:text-[26px] font-bold mb-6">
+            My Buy It Now Orders
+          </h1>
+          {!loading && orders.length === 0 && (
+            <div className="mt-6 border border-border rounded-xl bg-white min-h-[150px] flex flex-col items-center justify-center text-center px-4">
+              <h2 className="text-lg sm:text-xl font-semibold text-gray-700">
+                No Orders Found
+              </h2>
+
+              <p className="mt-1 text-sm text-gray-400">
+                You don't have any Buy It Now orders yet.
+              </p>
+            </div>
+          )}
+          <div className="space-y-6">
+            {orders.map((data) => {
+              const isCancelled = data.delivery_status_text === "Cancelled";
+
+              const filteredSteps: StepItem[] = isCancelled
+                ? [...STEPS, CANCELLED_STEP]
+                : STEPS;
+
+              const step = getCurrentStepFromTimeline(
+                data.delivery_timeline,
+                filteredSteps,
+              );
+
+              const isConfirmed =
+                !!data.payment_slip_url || !!(data as any).payment_slip;
+              const confirmationDate = isConfirmed
+                ? new Date().toISOString()
+                : null;
+
+              const confirmationIndex = filteredSteps.findIndex(
+                (s) => s.key === "Settle Payment",
+              );
+
+              const SalesAgreementIndex = filteredSteps.findIndex(
+                (s) => s.key === "Sales Agreement",
+              );
+
+              const isPastSettlePayment =
+                step > confirmationIndex ||
+                (statusToStep[data.delivery_status_text] !== undefined &&
+                  statusToStep[data.delivery_status_text] >
+                  statusToStep["Settle Payment"]);
+
+              const canInteractWithSettlePayment =
+                !isCancelled &&
+                step >= confirmationIndex &&
+                (!isPastSettlePayment || isConfirmed);
+
+              return (
+                <div
+                  key={data.order_id}
+                  className="border border-border rounded-[14px] overflow-hidden mb-6"
+                >
+                  <div className="p-[15px]">
+                    <div className="grid grid-cols-12 items-center gap-5">
+                      <div className="col-span-12 lg:col-span-7 lg:flex gap-5 items-center">
+                        <div className=" rounded flex justify-center items-center mb-5 lg:mb-0">
+                           <Image
+                              src={data.first_image}
+                              alt={data.name}
+                              width={110}
+                              height={80}
+                              className="w-full lg:w-[110px] h-auto"
+                              onError={(e) => {
+                                e.currentTarget.src = "/assets/default.png";
+                              }}
+                            />
+                        </div>
+
+                        <div>
+                          <h2 className="mb-4 text-xl text-secgray">
+                            {data.name}
+                          </h2>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-seclightgray">
+                            <p>Hours: {data.working_hours}</p>
+                            <p>Total Weight: {data.weight}</p>
+                            <p>Year: {data.year}</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="col-span-12 lg:col-span-5 lg:text-right">
+                        <h2 className="text-green text-[22px] mb-4 font-semibold">
+                          {formatPrice(data.price)}
+                        </h2>
+                        <p className="text-text-gray mb-2">Serial Number</p>
+                        <span className="py-1 px-2 text-sm rounded bg-border">
+                          {data.serial_no}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  {/* ================= BODY ================= */}
+                  <div className="border-t px-4 sm:px-6 py-4 sm:py-6 bg-white border-light-gray">
+                    <div className="flex justify-between mb-5 lg:mb-16 flex-wrap gap-5">
+                      <div>
+                        <h3 className="text-xl font-medium">Order ID</h3>
+                        <p className="text-seclightgray">#{data.order_id}</p>
+                      </div>
+
+                      <div className="flex items-center gap-4">
+                        <div>
+                          <h3 className="text-xl font-medium">
+                            Delivery Contact
+                          </h3>
+                          {phoneNumber ? (
+                            <a
+                              href={`tel:${phoneNumber}`}
+                              className="text-seclightgray hover:text-green transition"
+                            >
+                              {phoneNumber}
+                            </a>
+                          ) : (
+                            <p className="text-gray-400">Not Available</p>
+                          )}
+                        </div>
+                        <div className="w-[38px] h-[38px] flex justify-center items-center rounded-full bg-border">
+                          <IoCallOutline />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  {/* ================= TIMELINE ================= */}
+
+                  <div
+                    className="relative z-20 flex flex-col lg:grid p-3"
+                    style={{
+                      gridTemplateColumns:
+                        typeof window !== "undefined"
+                          ? `repeat(${filteredSteps.length}, minmax(0, 1fr))`
+                          : undefined,
+                    }}
+                  >
+                    {/* BACK LINE */}
+                    <div
+                      className="hidden lg:block absolute top-[26px] h-[6px] bg-[#E8E8E8] rounded -z-10"
+                      style={{
+                        left: `calc(50% / ${filteredSteps.length})`,
+                        right: `calc(50% / ${filteredSteps.length})`,
+                      }}
+                    />
+                    {/* ACTIVE LINE */}
+                    <div
+                      className="hidden lg:block absolute top-[26px] h-[6px] bg-[#FFAD01] rounded -z-10 transition-all"
+                      style={{
+                        left: `calc(50% / ${filteredSteps.length})`,
+                        width: `calc(${Math.min(step, filteredSteps.length - 1)} * (100% / ${filteredSteps.length}))`,
+                      }}
+                    />
+
+                    {filteredSteps.map((s, idx) => {
+                      const completed =
+                        s.key === "Settle Payment" ? isConfirmed : step >= idx;
+                      //  const completed = isCancelled
+                      // ? s.key === "Cancelled" || step >= idx
+                      // : s.key === "Settle Payment"
+                      //   ? isConfirmed
+                      //   : step >= idx;
+
+                      const item =
+                        s.key === "Settle Payment"
+                          ? null
+                          : data.delivery_timeline?.find(
+                            (t) => t.status === s.key,
+                          );
+                      return (
+                        <div className="relative" key={s.key}>
+                          <div className="hidden lg:block">
+                            {s.key === "Sales Agreement" &&
+                              data.contract_url &&
+                              step >= SalesAgreementIndex && (
+                                <div
+                                  className="
+                          mb-2
+                          lg:absolute lg:-top-20 lg:left-1/2 lg:-translate-x-1/2
+                          text-center
+                        "
+                                >
+                                  <a
+                                    href={data.contract_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={() => {
+                                      if (data.id) {
+                                        orderService
+                                          .updateViewStatus({
+                                            order_id: data.id,
+                                            type: "contract",
+                                          })
+                                          .catch(() => { });
+                                      }
+                                    }}
+                                    className="flex flex-col items-center gap-1 text-xs text-secgray hover:text-green transition"
+                                  >
+                                    <span>View Agreement</span>
+                                    <FaFilePdf className="text-orange text-lg" />
+                                  </a>
+                                </div>
+                              )}
+                            {s.key === "Settle Payment" &&
+                              data.invoice_url &&
+                              step >= confirmationIndex && (
+                                <div
+                                  className="
+                          mb-2
+                          lg:absolute lg:-top-20 lg:left-1/2 lg:-translate-x-1/2
+                          text-center
+                        "
+                                >
+                                  <a
+                                    href={data.invoice_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={() => {
+                                      if (data.id) {
+                                        orderService
+                                          .updateViewStatus({
+                                            order_id: data.id,
+                                            type: "invoice",
+                                          })
+                                          .catch(() => { });
+                                      }
+                                    }}
+                                    className="flex flex-col items-center gap-1 text-xs text-secgray hover:text-green transition"
+                                  >
+                                    <span>View Invoice</span>
+                                    <FaFilePdf className="text-green text-lg" />
+                                  </a>
+                                </div>
+                              )}
+                          </div>
+                          <div
+                            key={s.key}
+                            onClick={() => {
+                              if (isCancelled) return;
+
+                              if (
+                                s.key === "Settle Payment" &&
+                                canInteractWithSettlePayment
+                              ) {
+                                setSelectedOrderId(data.id ?? null);
+                                setSelectedOrderNumber(data.order_id);
+                                setOpenConfirmationModal(true);
+                                setShowReupload(false);
+                                setPaymentFile(null);
+                                setErrorMsg(null);
+                                setSuccessMsg(null);
+                              }
+
+                              if (s.key === "In Transit" && step >= idx) {
+                                openTrackingModal(data);
+                              }
+                            }}
+                            className={`flex items-start gap-4 lg:mb-2
+                          lg:flex-col lg:items-center
+                          ${(!isCancelled &&
+                                s.key === "In Transit" &&
+                                step >= idx) ||
+                                (s.key === "Settle Payment" &&
+                                  canInteractWithSettlePayment)
+                                ? "cursor-pointer group hover:scale-105 transition"
+                                : ""
+                              }`}
+                          >
+                            <div className="relative flex flex-col items-center">
+                              <div
+                                className={`w-[36px] h-[36px] rounded-full flex items-center justify-center transition
+                                ${(!isCancelled &&
+                                    s.key === "In Transit" &&
+                                    step >= idx) ||
+                                    (s.key === "Settle Payment" &&
+                                      canInteractWithSettlePayment)
+                                    ? "bg-[#E6F4F1] group-hover:scale-110 group-hover:ring-1 group-hover:ring-green cursor-pointer"
+                                    : completed
+                                      ? "bg-lightgreen"
+                                      : "bg-border"
+                                  }`}
+                              >
+                                <div
+                                  className={`w-[22px] h-[22px] rounded-full ${completed ? "bg-[#FFAD01]" : "bg-light-gray"
+                                    }`}
+                                />
+                              </div>
+
+                              {/* 🔥 Vertical Line (Mobile Only) */}
+                              {idx !== filteredSteps.length - 1 && (
+                                <div
+                                  className={`lg:hidden w-[3px] h-13 lg:h-8 ${completed ? "bg-[#FFAD01]" : "bg-[#E8E8E8]"
+                                    }`}
+                                />
+                              )}
+                            </div>
+
+                            <div className="lg:text-center">
+                              <h3
+                                className={`text-lg font-medium ${s.key === "Settle Payment" &&
+                                  step >= confirmationIndex
+                                  ? "text-green"
+                                  : "text-secgray"
+                                  }`}
+                              >
+                                {s.title}
+                              </h3>
+
+                              {s.key === "Settle Payment" &&
+                                !isCancelled &&
+                                step >= confirmationIndex && (
+                                  <div className="mt-1">
+                                    {isConfirmed ? (
+                                      <div className="cursor-pointer">
+                                        <p className="text-xs text-green font-medium">
+                                          Click to view payment Receipt
+                                        </p>
+                                      </div>
+                                    ) : !isPastSettlePayment ? (
+                                      <p className="text-xs text-green font-medium cursor-pointer">
+                                        Click to upload payment Receipt
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                )}
+
+                              {item?.date && (
+                                <p className="text-sm text-seclightgray">
+                                  {formatDateTime(item.date)}
+                                </p>
+                              )}
+                              {s.key === "In Transit" &&
+                                !isCancelled &&
+                                step >= idx && (
+                                  <p className="text-xs text-green mt-1">
+                                    Click to view tracking details
+                                  </p>
+                                )}
+                              <div className="block lg:hidden">
+                                {s.key === "Sales Agreement" &&
+                                  data.contract_url &&
+                                  step >= SalesAgreementIndex && (
+                                    <div
+                                      className="
+                          mb-2
+                          lg:absolute lg:-top-20 lg:left-1/2 lg:-translate-x-1/2
+                          text-center
+                        "
+                                    >
+                                      <a
+                                        href={data.contract_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={() => {
+                                          if (data.id) {
+                                            orderService
+                                              .updateViewStatus({
+                                                order_id: data.id,
+                                                type: "contract",
+                                              })
+                                              .catch(() => { });
+                                          }
+                                        }}
+                                        className="flex items-center gap-3 text-xs text-secgray mt-1"
+                                      >
+                                        <span>View Agreement</span>
+                                        <FaFilePdf className="text-orange text-lg" />
+                                      </a>
+                                    </div>
+                                  )}
+                                {s.key === "Settle Payment" &&
+                                  data.invoice_url &&
+                                  step >= confirmationIndex && (
+                                    <div
+                                      className="
+                          mb-2
+                          lg:absolute lg:-top-20 lg:left-1/2 lg:-translate-x-1/2
+                          text-center
+                        "
+                                    >
+                                      <a
+                                        href={data.invoice_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={() => {
+                                          if (data.id) {
+                                            orderService
+                                              .updateViewStatus({
+                                                order_id: data.id,
+                                                type: "invoice",
+                                              })
+                                              .catch(() => { });
+                                          }
+                                        }}
+                                        className="flex items-center gap-3 text-xs text-secgray mt-1"
+                                      >
+                                        <span>View Invoice</span>
+                                        <FaFilePdf className="text-green text-lg" />
+                                      </a>
+                                    </div>
+                                  )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {/* PAGINATION */}
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1 sm:gap-2 justify-center mt-10 flex-wrap">
+              {/* PREV */}
+              <button
+                onClick={() => setPage((p) => Math.max(p - 1, 1))}
+                disabled={page === 1}
+                className={`flex items-center gap-2 w-8 sm:w-auto sm:px-3 justify-center py-2
+                border border-light-gray rounded-md sm:rounded-xl text-text-gray transition-all
+                h-8 sm:h-11 text-xs sm:text-base cursor-pointer
+                ${page === 1 ? "opacity-40 cursor-not-allowed" : "hover:bg-gray-100"}`}
+              >
+                <FaChevronLeft className="text-xs sm:text-sm" />
+                <span className="hidden md:block">Back</span>
+              </button>
+
+              {/* PAGE NUMBERS */}
+              {(() => {
+                let pages: (number | string)[] = [];
+
+                if (totalPages <= 6) {
+                  pages = Array.from({ length: totalPages }, (_, i) => i + 1);
+                } else {
+                  pages.push(1);
+
+                  if (page > 3) pages.push("...");
+
+                  const start = Math.max(2, page - 1);
+                  const end = Math.min(totalPages - 1, page + 1);
+
+                  for (let i = start; i <= end; i++) {
+                    pages.push(i);
+                  }
+
+                  if (page < totalPages - 2) pages.push("...");
+
+                  pages.push(totalPages);
+                }
+
+                return pages.map((p, index) =>
+                  p === "..." ? (
+                    <span
+                      key={`dots-${index}`}
+                      className="px-1 sm:px-2 text-gray-400 font-semibold text-xs sm:text-base"
+                    >
+                      ...
+                    </span>
+                  ) : (
+                    <button
+                      key={p}
+                      onClick={() => setPage(p as number)}
+                      className={`w-8 h-8 sm:w-11 sm:h-11 flex items-center justify-center
+                      rounded-md sm:rounded-xl transition-all text-xs sm:text-base  cursor-pointer
+                      ${page === p
+                          ? "bg-green text-white"
+                          : "border border-light-gray text-text-gray hover:bg-gray-100"
+                        }`}
+                    >
+                      {p}
+                    </button>
+                  ),
+                );
+              })()}
+
+              {/* NEXT */}
+              <button
+                onClick={() => setPage((p) => Math.min(p + 1, totalPages))}
+                disabled={page === totalPages}
+                className={`flex items-center gap-2 w-8 sm:w-auto sm:px-3 justify-center py-2
+                border border-light-gray rounded-md sm:rounded-xl text-text-gray transition-all
+                h-8 sm:h-11 text-xs sm:text-base  cursor-pointer
+                ${page === totalPages ? "opacity-40 cursor-not-allowed" : "hover:bg-gray-100"}`}
+              >
+                <span className="hidden md:block">Next</span>
+                <FaChevronRight className="text-xs sm:text-sm" />
+              </button>
+            </div>
+          )}
+        </div>
+        {openConfirmationModal && (() => {
+          const activeOrder = orders.find(
+            (o) =>
+              (selectedOrderId && o.id === selectedOrderId) ||
+              (selectedOrderNumber && o.order_id === selectedOrderNumber),
+          );
+          if (activeOrder?.delivery_status_text === "Cancelled") {
+            return null;
+          }
+
+          const activeOrderStep = activeOrder
+            ? getCurrentStepFromTimeline(activeOrder.delivery_timeline, STEPS)
+            : 0;
+          const settleIdx = STEPS.findIndex((s) => s.key === "Settle Payment");
+          const activeOrderPastSettle =
+            activeOrder &&
+            (activeOrderStep > settleIdx ||
+              (statusToStep[activeOrder.delivery_status_text] !== undefined &&
+                statusToStep[activeOrder.delivery_status_text] >
+                statusToStep["Settle Payment"]));
+
+          const selectedPaymentSlip =
+            activeOrder?.payment_slip_url ||
+            (activeOrder as any)?.payment_slip ||
+            null;
+
+          // If order is past Settle Payment and there is no payment slip, do not allow uploading
+          if (activeOrderPastSettle && !selectedPaymentSlip) {
+            return null;
+          }
+
+          const isSlipImage = selectedPaymentSlip
+            ? isImage(selectedPaymentSlip)
+            : false;
+
+          const isViewingSlip =
+            selectedPaymentSlip &&
+            (!showReupload || activeOrderPastSettle);
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] px-4 py-6">
+              <div
+                className={`bg-white rounded-2xl shadow-2xl w-full ${isViewingSlip ? "max-w-2xl" : "max-w-md"
+                  } max-h-[92vh] overflow-y-auto p-5 sm:p-6 transition-all duration-200`}
+              >
+                {/* MODAL HEADER */}
+                <div className="flex items-start justify-between gap-3 mb-4">
+                  <div>
+                    <h2 className="text-lg sm:text-xl font-bold text-gray-800">
+                      {isViewingSlip
+                        ? "Payment Receipt"
+                        : "Order Confirmation"}
+                    </h2>
+                    <p className="text-gray-600 text-sm mt-1">
+                      {isViewingSlip ? (
+                        <>
+                          Payment Receipt for order{" "}
+                          <span className="font-semibold text-gray-800">
+                            #{selectedOrderNumber}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Please upload the payment Receipt for order{" "}
+                          <span className="font-semibold text-gray-800">
+                            #{selectedOrderNumber}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setOpenConfirmationModal(false);
+                      setShowReupload(false);
+                      setPaymentFile(null);
+                    }}
+                    className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <IoClose size={22} />
+                  </button>
+                </div>
+
+                {/* MODAL BODY */}
+                {isViewingSlip ? (
+                  <div className="space-y-4">
+                    {/* RECEIPT VIEWER CONTAINER */}
+                    <div className="border border-gray-200 rounded-xl bg-gray-50 overflow-hidden shadow-sm">
+                      {isSlipImage ? (
+                        <div className="p-3 bg-gray-100 flex items-center justify-center min-h-[220px] max-h-[55vh] overflow-auto">
+                          <img
+                            src={selectedPaymentSlip}
+                            alt={`Payment Receipt #${selectedOrderNumber}`}
+                            className="max-w-full max-h-[50vh] object-contain rounded-lg shadow-sm"
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-full bg-gray-100">
+                          <iframe
+                            src={selectedPaymentSlip}
+                            title={`Payment Receipt #${selectedOrderNumber}`}
+                            className="w-full h-[55vh] border-0"
+                          />
+                        </div>
+                      )}
+
+                      {/* BOTTOM BAR WITH FULL VIEW IN NEW TAB */}
+                      <div className="px-4 py-3 bg-white border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-xs text-gray-500 font-medium">
+                          Receipt Document
+                        </span>
+                        <a
+                          href={selectedPaymentSlip}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-green hover:bg-[#086a5e] text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition cursor-pointer"
+                        >
+                          <span>Full View in New Tab</span>
+                          <FiExternalLink size={15} />
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* OPTION TO RE-UPLOAD ONLY IF NOT PAST SETTLE PAYMENT */}
+                    {!activeOrderPastSettle && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setShowReupload(true)}
+                          className="text-xs text-green hover:text-[#086a5e] font-medium underline cursor-pointer"
+                        >
+                          Upload a different receipt
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    {/* UPLOAD BOX */}
+                    <label className="block border-2 border-dashed border-gray-300 rounded-xl p-5 cursor-pointer hover:border-green hover:bg-green/5 transition">
+                      <input
+                        type="file"
+                        accept=".pdf,image/png,image/jpeg,image/webp"
+                        hidden
+                        onChange={(e) => {
+                          if (e.target.files?.[0]) {
+                            setPaymentFile(e.target.files[0]);
+                            setErrorMsg(null);
+                            setSuccessMsg(null);
+                          }
+                        }}
+                      />
+
+                      <div className="flex flex-col items-center text-center gap-2">
+                        <div className="w-12 h-12 rounded-full bg-green/10 flex items-center justify-center text-green">
+                          <FiUploadCloud size={24} />
+                        </div>
+
+                        <p className="text-sm font-semibold text-gray-700">
+                          Click to upload payment Receipt
+                        </p>
+
+                        <p className="text-xs text-gray-500">
+                          PDF, JPG, PNG or WEBP (max 10MB)
+                        </p>
+                      </div>
+                    </label>
+
+                    {/* FILE PREVIEW */}
+                    {paymentFile && (
+                      <div className="mt-4 flex items-center gap-3 bg-gray-50 border border-gray-200 p-3 rounded-lg">
+                        {paymentFile.type.startsWith("image") ? (
+                          <Image
+                            src={URL.createObjectURL(paymentFile)}
+                            alt="Payment Receipt Preview"
+                            width={48}
+                            height={48}
+                            unoptimized
+                            className="w-12 h-12 sm:w-14 sm:h-14 object-cover rounded-md"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center rounded-md bg-red-100 text-red-600 text-xl font-bold">
+                            📄
+                          </div>
+                        )}
+
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium text-gray-700 truncate">
+                            {paymentFile.name}
+                          </p>
+                          <p className="text-xs text-gray-500">
+                            {(paymentFile.size / 1024).toFixed(1)} KB
+                          </p>
+                        </div>
+
+                        <button
+                          onClick={() => setPaymentFile(null)}
+                          className="text-gray-400 hover:text-red-500 text-sm cursor-pointer p-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
+
+                    {selectedPaymentSlip && showReupload && (
+                      <div className="mt-3 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowReupload(false);
+                            setPaymentFile(null);
+                          }}
+                          className="text-xs text-gray-500 hover:text-gray-700 underline cursor-pointer"
+                        >
+                          Back to current receipt
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* SUCCESS / ERROR */}
+                {successMsg && (
+                  <p className="text-green-600 text-sm mt-4 font-medium">
+                    {successMsg}
+                  </p>
+                )}
+
+                {errorMsg && (
+                  <p className="text-red-500 text-sm mt-4">{errorMsg}</p>
+                )}
+
+                {/* ACTION BUTTONS */}
+                <div className="flex items-center justify-between gap-3 mt-6 pt-3 border-t border-gray-100">
+                  {selectedPaymentSlip && !showReupload ? (
+                    <>
+                      <a
+                        href={selectedPaymentSlip}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#E6F4F1] text-green hover:bg-green hover:text-white text-sm font-medium rounded-lg transition cursor-pointer"
+                      >
+                        <span>Open in New Tab</span>
+                        <FiExternalLink size={15} />
+                      </a>
+                      <button
+                        onClick={() => {
+                          setOpenConfirmationModal(false);
+                          setShowReupload(false);
+                          setPaymentFile(null);
+                        }}
+                        disabled={uploading}
+                        className="px-5 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-100 text-sm font-medium transition cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </>
+                  ) : (
+                    <div className="flex justify-end gap-3 w-full">
+                      <button
+                        onClick={() => {
+                          setOpenConfirmationModal(false);
+                          setShowReupload(false);
+                          setPaymentFile(null);
+                        }}
+                        disabled={uploading}
+                        className="px-4 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-100 text-sm font-medium transition cursor-pointer"
+                      >
+                        Close
+                      </button>
+
+                      <button
+                        onClick={uploadPaymentSlip}
+                        disabled={uploading || !paymentFile}
+                        className="px-5 py-2 rounded-lg bg-green text-white text-sm font-semibold hover:bg-[#086a5e] disabled:opacity-50 transition cursor-pointer"
+                      >
+                        {uploading ? "Uploading..." : "Confirm"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </section>
+
+      {showTrackingModal && (
+        <div className="fixed inset-0 z-[999999999] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-3">
+          <div className="relative bg-white w-full max-w-[880px] h-[82vh] rounded-[24px] shadow-2xl overflow-hidden flex flex-col">
+            {/* ================= HEADER ================= */}
+            <div className="border-b border-gray-100 px-4 sm:px-5 py-4 shrink-0">
+              <button
+                onClick={() => setShowTrackingModal(false)}
+                className="
+              absolute top-3 right-3
+              w-9 h-9 rounded-full
+              bg-gray-100 hover:bg-gray-200
+              flex items-center justify-center
+              transition cursor-pointer
+            "
+              >
+                <IoClose size={18} className="text-gray-700" />
+              </button>
+
+              <h2 className="text-[22px] sm:text-[28px] font-bold text-[#1E293B]">
+                Shipment Tracking
+              </h2>
+            </div>
+
+            {/* ================= TABS ================= */}
+            <div className="px-4 sm:px-5 pt-2 shrink-0">
+              <div className="flex items-center justify-start gap-2 border-b border-gray-100 overflow-x-auto no-scrollbar">
+                <button
+                  onClick={() => setTrackingTab("map")}
+                  className={`
+                relative pb-2.5 px-2
+                text-[14px] font-semibold
+                whitespace-nowrap transition cursor-pointer
+                ${trackingTab === "map"
+                      ? "text-orange"
+                      : "text-gray-500 hover:text-gray-700"
+                    }
+              `}
+                >
+                  Delivery Map
+                  {trackingTab === "map" && (
+                    <div className="absolute left-0 bottom-0 h-[2.5px] w-full rounded-full bg-orange" />
+                  )}
+                </button>
+
+                <button
+                  onClick={() => setTrackingTab("history")}
+                  className={`
+                relative pb-2.5 px-2
+                text-[14px] font-semibold
+                whitespace-nowrap transition cursor-pointer
+                ${trackingTab === "history"
+                      ? "text-orange"
+                      : "text-gray-500 hover:text-gray-700"
+                    }
+              `}
+                >
+                  Tracking History
+                  {trackingTab === "history" && (
+                    <div className="absolute left-0 bottom-0 h-[2.5px] w-full rounded-full bg-orange" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* ================= BODY ================= */}
+            <div className="flex-1 overflow-y-auto min-h-0">
+              {/* ================= TRACKING HISTORY ====================== */}
+
+              {trackingTab === "history" && (
+                <div className="h-full px-4 sm:px-5 py-4">
+                  <div className="mb-5">
+                    <h3 className="text-[18px] font-semibold text-[#1E293B]">
+                      Shipment Timeline
+                    </h3>
+
+                    <p className="text-[13px] text-gray-500 mt-1">
+                      View complete shipment progress and delivery updates
+                    </p>
+                  </div>
+
+                  {rows.length === 0 ? (
+                    <div className="flex items-center justify-center h-[300px]">
+                      <div className="text-center">
+                        <div className="text-[17px] font-semibold text-gray-700">
+                          No tracking records
+                        </div>
+
+                        <p className="text-sm text-gray-500 mt-1">
+                          Shipment tracking updates not available
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {trackingRowsWithState.map((row, index) => {
+                        const isLast = index === rows.length - 1;
+
+                        return (
+                          <div key={index} className="flex gap-3 relative">
+                            {!isLast && (
+                              <div
+                                className={`
+                              absolute left-[11px] top-7
+                              w-[2px] h-[calc(100%-10px)]
+
+                              ${row.trackingState === "completed"
+                                    ? "bg-green-500"
+                                    : row.trackingState === "current"
+                                      ? "bg-blue-500"
+                                      : "bg-gray-300"
+                                  }
+                            `}
+                              />
+                            )}
+
+                            <div
+                              className={`
+                                mt-1 w-[23px] h-[23px]
+                                rounded-full shrink-0
+                                border-[4px] border-white shadow-md
+                                z-10
+
+                                ${row.trackingState === "completed"
+                                  ? "bg-green-500"
+                                  : row.trackingState === "current"
+                                    ? "bg-blue-500"
+                                    : "bg-gray-300"
+                                }
+                              `}
+                            />
+
+                            <div
+                              className={`
+                            flex-1 rounded-2xl border p-4
+                            transition
+
+                            ${row.trackingState === "current"
+                                  ? "bg-green-50 border-green-200"
+                                  : "bg-white border-gray-200"
+                                }
+                          `}
+                            >
+                              <div className="flex items-start justify-between gap-3 flex-wrap">
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <div className="text-[15px] font-semibold text-[#1E293B]">
+                                      {row.city}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="text-[12px] text-gray-500 font-medium">
+                                  {formatDate(row.date)}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ====================== MAP TAB ========================== */}
+
+              {trackingTab === "map" && (
+                <div className="h-full px-4 sm:px-5 py-4 relative">
+                  {rows.filter((r) => r.lat && r.lng).length > 0 ? (
+                    <DeliveryMap
+                      trackingData={rows.map((r) => ({
+                        city: r.city,
+                        date: r.date,
+                        lat: r.lat,
+                        lng: r.lng,
+                      }))}
+                    />
+                  ) : (
+                    <div
+                      className="
+                h-full flex items-center justify-center
+                border border-gray-200 rounded-2xl
+                bg-white text-gray-400 text-sm
+              "
+                    >
+                      No tracking map data available
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
